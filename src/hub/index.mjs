@@ -11,6 +11,7 @@ import { createShardWriter, readMergedStatus } from '../status-shard.mjs';
 import { procAlive, killWorkerProcess, parsePid, ProcKillRefused } from '../proc-kill.mjs';
 import { installWorkerQuestionHandoff } from '../worker-question.mjs';
 import { probeProvider } from '../provider-probe.mjs';
+import { createHubRouteAuth, ensureHubToken, hasValidHubToken } from '../hub-token.mjs';
 
 // No @deepseek-ai imports here on purpose: this plugin is loaded into the
 // profile realm, and importing our own package copies would create duplicate
@@ -376,11 +377,19 @@ export async function apply(ctx) {
   ctx.inject(['webServer'], (webCtx) => {
     const webServer = webCtx.webServer;
     const disposers = [];
+    let hubToken = null;
+    try {
+      hubToken = ensureHubToken();
+    } catch (err) {
+      ctx.logger?.warn?.(`dsh-crew: failed to initialize hub token: ${err?.message ?? err}`);
+    }
+    const hubRouteAuth = createHubRouteAuth(() => hubToken);
 
     disposers.push(webServer.register({
-      kind: 'exact', path: `${ROUTE_BASE}/worker-probe`,
+      kind: 'exact', path: `${ROUTE_BASE}/worker-probe`, auth: hubRouteAuth,
       handler: async (req, res) => {
         if (!isLoopbackRequest(req)) return sendJson(res, 403, { ok: false, error: 'loopback only' });
+        if (req.headers.authorization !== undefined && !hasValidHubToken(req.headers, hubToken)) return sendJson(res, 401, { ok: false, error: 'unauthorized' });
         if (req.method !== 'POST') return sendJson(res, 405, { ok: false, error: 'POST only' }, { allow: 'POST' });
         if (!(req.headers['content-type'] ?? '').toLowerCase().startsWith('application/json')) return sendJson(res, 415, { ok: false, error: 'application/json required' });
         try {
@@ -393,8 +402,11 @@ export async function apply(ctx) {
     }));
 
     disposers.push(webServer.register({
-      kind: 'exact', path: `${ROUTE_BASE}/ping`,
-      handler: (req, res) => sendJson(res, 200, { ok: true, service: 'dsh-crew-hub' }),
+      kind: 'exact', path: `${ROUTE_BASE}/ping`, auth: hubRouteAuth,
+      handler: (req, res) => {
+        if (!isLoopbackRequest(req)) return sendJson(res, 403, { ok: false, error: 'loopback only' });
+        return sendJson(res, 200, { ok: true, service: 'dsh-crew-hub' });
+      },
     }));
 
     // WPC14: liveness probe for a ghost job's recorded pid. The panel probes
@@ -450,9 +462,10 @@ export async function apply(ctx) {
     }));
 
     disposers.push(webServer.register({
-      kind: 'prefix', path: `${ROUTE_BASE}/jobs`,
+      kind: 'prefix', path: `${ROUTE_BASE}/jobs`, auth: hubRouteAuth,
       handler: async (req, res) => {
         if (!isLoopbackRequest(req)) return sendJson(res, 403, { ok: false, error: 'loopback only' });
+        if (req.headers.authorization !== undefined && !hasValidHubToken(req.headers, hubToken)) return sendJson(res, 401, { ok: false, error: 'unauthorized' });
         try {
           const url = new URL(req.url, 'http://localhost');
           const parts = url.pathname.slice(`${ROUTE_BASE}/jobs`.length).split('/').filter(Boolean);
@@ -529,9 +542,10 @@ export async function apply(ctx) {
     // point of issue #10: a local model is configured once in DSH, and the
     // worker config names it instead of redefining it.
     disposers.push(webServer.register({
-      kind: 'exact', path: `${ROUTE_BASE}/providers`,
+      kind: 'exact', path: `${ROUTE_BASE}/providers`, auth: hubRouteAuth,
       handler: async (req, res) => {
         if (!isLoopbackRequest(req)) return sendJson(res, 403, { ok: false, error: 'loopback only' });
+        if (req.headers.authorization !== undefined && !hasValidHubToken(req.headers, hubToken)) return sendJson(res, 401, { ok: false, error: 'unauthorized' });
         try {
           const { readGlobalConfig } = await import('../install/install.mjs');
           const providers = ctx.llm.listProviders().map((p) => ({ id: p.id, name: p.name ?? p.id }));

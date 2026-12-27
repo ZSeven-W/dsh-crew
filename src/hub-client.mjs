@@ -4,16 +4,29 @@
 
 import { readGlobalConfig } from './install/install.mjs';
 import { pluginEnv } from './plugin-env.mjs';
+import { readHubToken } from './hub-token.mjs';
 
 const BASE = (pluginEnv('CREW_HUB') ?? readGlobalConfig().hub_url).replace(/\/$/, '');
 const API = `${BASE}/_dsh/dsh-crew`;
 
 let lastProbe = { at: 0, ok: false };
 
+function withHubAuth(init = {}) {
+  const token = readHubToken();
+  if (!token) return init;
+  return {
+    ...init,
+    headers: {
+      ...(init.headers ?? {}),
+      authorization: `Bearer ${token}`,
+    },
+  };
+}
+
 export async function hubAvailable() {
   if (Date.now() - lastProbe.at < 10_000) return lastProbe.ok;
   try {
-    const res = await fetch(`${API}/ping`, { signal: AbortSignal.timeout(800) });
+    const res = await fetch(`${API}/ping`, withHubAuth({ signal: AbortSignal.timeout(800) }));
     const body = await res.json();
     lastProbe = { at: Date.now(), ok: res.ok && body?.service === 'dsh-crew-hub' };
   } catch {
@@ -23,8 +36,8 @@ export async function hubAvailable() {
 }
 
 async function call(path, init) {
-  const res = await fetch(`${API}${path}`, init);
-  const body = await res.json();
+  const res = await fetch(`${API}${path}`, withHubAuth(init));
+  const body = await res.json().catch(() => ({ ok: false, error: `hub request failed (${res.status})` }));
   if (!res.ok || body.ok === false) throw new Error(body.error ?? `hub request failed (${res.status})`);
   return body;
 }
