@@ -13,9 +13,9 @@
 // provider settings, this plugin's custom-provider list for the vision route,
 // and a third one for workers).
 
-/** The built-in DeepSeek route for each tier — the behaviour before #10. */
+/** The built-in DeepSeek route for each tier — aligned with DSH 0.4 DeepSeek-V4.1-Flash & V4-Pro. */
 export const DEFAULT_TIER_BINDING = Object.freeze({
-  flash: Object.freeze({ provider: 'deepseek-official', model: 'deepseek-v4-flash' }),
+  flash: Object.freeze({ provider: 'deepseek-official', model: 'deepseek-flash' }),
   pro: Object.freeze({ provider: 'deepseek-official', model: 'deepseek-v4-pro' }),
 });
 

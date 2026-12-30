@@ -295,6 +295,12 @@ function isLoopbackRequest(req) {
   const host = (req.headers.host ?? '').split(':')[0].toLowerCase();
   return host === 'localhost' || host === '127.0.0.1' || host === '[::1]' || isIpv4Loopback(host);
 }
+function isAdmittedPeer(peer) {
+  return peer !== undefined && peer !== null;
+}
+function isAdmittedRequest(req, peer) {
+  return isAdmittedPeer(peer) || isLoopbackRequest(req);
+}
 function sendJson(res, status, value, headers = {}) {
   const body = JSON.stringify(value);
   res.writeHead(status, {
@@ -354,22 +360,24 @@ export async function apply(ctx) {
 
   // Multimodal bridge: register describe_image / generate_image for the DS
   // model. Config is read per call so settings-page edits apply live.
+  let hostVision = null;
   try {
-    const { createMultimodalTools } = await import('../multimodal.mjs');
+    const { createMultimodalTools, createHostVisionDescriber } = await import('../multimodal.mjs');
     const { readGlobalConfig } = await import('../install/install.mjs');
-    for (const tool of createMultimodalTools(() => readGlobalConfig())) {
+    hostVision = createHostVisionDescriber(ctx);
+    for (const tool of createMultimodalTools(() => readGlobalConfig(), hostVision)) {
       disposers.push(ctx.effect(() => ctx.tools.register(tool), `dsh-crew: ${tool.name} tool`));
     }
   } catch (err) {
     ctx.logger?.warn?.(`dsh-crew: multimodal tools unavailable: ${err?.message ?? err}`);
   }
 
-  // Vision route: image paste on the text-only DS models (admission adapter +
-  // pre-step transcription).
+  // Vision route: image paste on text-only DS models (admission adapter +
+  // native-aware pre-step transcription, skipping models that already see images).
   try {
     const { installVisionRoute } = await import('../vision-route.mjs');
     const { readGlobalConfig } = await import('../install/install.mjs');
-    disposers.push(installVisionRoute(ctx, () => readGlobalConfig()));
+    disposers.push(installVisionRoute(ctx, () => readGlobalConfig(), hostVision));
   } catch (err) {
     ctx.logger?.warn?.(`dsh-crew: vision route unavailable: ${err?.message ?? err}`);
   }
@@ -387,8 +395,8 @@ export async function apply(ctx) {
 
     disposers.push(webServer.register({
       kind: 'exact', path: `${ROUTE_BASE}/worker-probe`, auth: hubRouteAuth,
-      handler: async (req, res) => {
-        if (!isLoopbackRequest(req)) return sendJson(res, 403, { ok: false, error: 'loopback only' });
+      handler: async (req, res, peer) => {
+        if (!isAdmittedRequest(req, peer)) return sendJson(res, 403, { ok: false, error: 'loopback only' });
         if (req.headers.authorization !== undefined && !hasValidHubToken(req.headers, hubToken)) return sendJson(res, 401, { ok: false, error: 'unauthorized' });
         if (req.method !== 'POST') return sendJson(res, 405, { ok: false, error: 'POST only' }, { allow: 'POST' });
         if (!(req.headers['content-type'] ?? '').toLowerCase().startsWith('application/json')) return sendJson(res, 415, { ok: false, error: 'application/json required' });
@@ -403,8 +411,8 @@ export async function apply(ctx) {
 
     disposers.push(webServer.register({
       kind: 'exact', path: `${ROUTE_BASE}/ping`, auth: hubRouteAuth,
-      handler: (req, res) => {
-        if (!isLoopbackRequest(req)) return sendJson(res, 403, { ok: false, error: 'loopback only' });
+      handler: (req, res, peer) => {
+        if (!isAdmittedRequest(req, peer)) return sendJson(res, 403, { ok: false, error: 'loopback only' });
         return sendJson(res, 200, { ok: true, service: 'dsh-crew-hub' });
       },
     }));
@@ -415,8 +423,8 @@ export async function apply(ctx) {
     // status shard uses for writer liveness (status-shard.mjs writerProcessAlive).
     disposers.push(webServer.register({
       kind: 'exact', path: `${ROUTE_BASE}/proc-alive`,
-      handler: async (req, res) => {
-        if (!isLoopbackRequest(req)) return sendJson(res, 403, { ok: false, error: 'loopback only' });
+      handler: async (req, res, peer) => {
+        if (!isAdmittedRequest(req, peer)) return sendJson(res, 403, { ok: false, error: 'loopback only' });
         if (req.method !== 'GET') return sendJson(res, 405, { ok: false, error: 'GET only' }, { allow: 'GET' });
         try {
           const url = new URL(req.url, 'http://localhost');
@@ -437,8 +445,8 @@ export async function apply(ctx) {
     // in the origin-guard style.
     disposers.push(webServer.register({
       kind: 'exact', path: `${ROUTE_BASE}/proc-kill`,
-      handler: async (req, res) => {
-        if (!isLoopbackRequest(req)) return sendJson(res, 403, { ok: false, error: 'loopback only' });
+      handler: async (req, res, peer) => {
+        if (!isAdmittedRequest(req, peer)) return sendJson(res, 403, { ok: false, error: 'loopback only' });
         if (req.method !== 'POST') return sendJson(res, 405, { ok: false, error: 'POST only' }, { allow: 'POST' });
         try {
           const body = await readBody(req);
@@ -463,8 +471,8 @@ export async function apply(ctx) {
 
     disposers.push(webServer.register({
       kind: 'prefix', path: `${ROUTE_BASE}/jobs`, auth: hubRouteAuth,
-      handler: async (req, res) => {
-        if (!isLoopbackRequest(req)) return sendJson(res, 403, { ok: false, error: 'loopback only' });
+      handler: async (req, res, peer) => {
+        if (!isAdmittedRequest(req, peer)) return sendJson(res, 403, { ok: false, error: 'loopback only' });
         if (req.headers.authorization !== undefined && !hasValidHubToken(req.headers, hubToken)) return sendJson(res, 401, { ok: false, error: 'unauthorized' });
         try {
           const url = new URL(req.url, 'http://localhost');
@@ -502,8 +510,8 @@ export async function apply(ctx) {
 
     disposers.push(webServer.register({
       kind: 'exact', path: `${ROUTE_BASE}/config`,
-      handler: async (req, res) => {
-        if (!isLoopbackRequest(req)) return sendJson(res, 403, { ok: false, error: 'loopback only' });
+      handler: async (req, res, peer) => {
+        if (!isAdmittedRequest(req, peer)) return sendJson(res, 403, { ok: false, error: 'loopback only' });
         try {
           const { readGlobalConfig, writeGlobalConfig } = await import(`../install/install.mjs?t=${Date.now()}`);
           if (req.method === 'GET') {
@@ -520,8 +528,8 @@ export async function apply(ctx) {
 
     disposers.push(webServer.register({
       kind: 'exact', path: `${ROUTE_BASE}/presets`,
-      handler: async (req, res) => {
-        if (!isLoopbackRequest(req)) return sendJson(res, 403, { ok: false, error: 'loopback only' });
+      handler: async (req, res, peer) => {
+        if (!isAdmittedRequest(req, peer)) return sendJson(res, 403, { ok: false, error: 'loopback only' });
         try {
           const presets = ctx.get('agentPresets');
           if (presets === undefined) return sendJson(res, 200, { ok: true, presets: [] });
@@ -543,8 +551,8 @@ export async function apply(ctx) {
     // worker config names it instead of redefining it.
     disposers.push(webServer.register({
       kind: 'exact', path: `${ROUTE_BASE}/providers`, auth: hubRouteAuth,
-      handler: async (req, res) => {
-        if (!isLoopbackRequest(req)) return sendJson(res, 403, { ok: false, error: 'loopback only' });
+      handler: async (req, res, peer) => {
+        if (!isAdmittedRequest(req, peer)) return sendJson(res, 403, { ok: false, error: 'loopback only' });
         if (req.headers.authorization !== undefined && !hasValidHubToken(req.headers, hubToken)) return sendJson(res, 401, { ok: false, error: 'unauthorized' });
         try {
           const { readGlobalConfig } = await import('../install/install.mjs');
@@ -562,8 +570,8 @@ export async function apply(ctx) {
 
     disposers.push(webServer.register({
       kind: 'exact', path: `${ROUTE_BASE}/vision-models`,
-      handler: async (req, res) => {
-        if (!isLoopbackRequest(req)) return sendJson(res, 403, { ok: false, error: 'loopback only' });
+      handler: async (req, res, peer) => {
+        if (!isAdmittedRequest(req, peer)) return sendJson(res, 403, { ok: false, error: 'loopback only' });
         try {
           const url = new URL(req.url, 'http://localhost');
           const provider = url.searchParams.get('provider');
@@ -581,8 +589,8 @@ export async function apply(ctx) {
 
     disposers.push(webServer.register({
       kind: 'exact', path: `${ROUTE_BASE}/provider-test`,
-      handler: async (req, res) => {
-        if (!isLoopbackRequest(req)) return sendJson(res, 403, { ok: false, error: 'loopback only' });
+      handler: async (req, res, peer) => {
+        if (!isAdmittedRequest(req, peer)) return sendJson(res, 403, { ok: false, error: 'loopback only' });
         if (req.method !== 'POST') return sendJson(res, 405, { ok: false, error: 'POST only' });
         try {
           // The entry comes from the panel form so unsaved edits can be probed.
@@ -599,8 +607,8 @@ export async function apply(ctx) {
 
     disposers.push(webServer.register({
       kind: 'exact', path: `${ROUTE_BASE}/install/status`,
-      handler: async (req, res) => {
-        if (!isLoopbackRequest(req)) return sendJson(res, 403, { ok: false, error: 'loopback only' });
+      handler: async (req, res, peer) => {
+        if (!isAdmittedRequest(req, peer)) return sendJson(res, 403, { ok: false, error: 'loopback only' });
         try {
           const { installStatus } = await import(`../install/install.mjs?t=${Date.now()}`);
           return sendJson(res, 200, { ok: true, status: installStatus() });
@@ -612,8 +620,8 @@ export async function apply(ctx) {
 
     disposers.push(webServer.register({
       kind: 'exact', path: `${ROUTE_BASE}/install`,
-      handler: async (req, res) => {
-        if (!isLoopbackRequest(req)) return sendJson(res, 403, { ok: false, error: 'loopback only' });
+      handler: async (req, res, peer) => {
+        if (!isAdmittedRequest(req, peer)) return sendJson(res, 403, { ok: false, error: 'loopback only' });
         if (req.method !== 'POST') return sendJson(res, 405, { ok: false, error: 'POST only' }, { allow: 'POST' });
         try {
           const { target, statusline } = await readBody(req);

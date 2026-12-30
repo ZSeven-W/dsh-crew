@@ -17,7 +17,7 @@ const RUNTIME_BIN = join(ROOT, 'node_modules', '.bin', 'dsh-jsonrpc-agent');
 const CORDIS = join(ROOT, 'worker.cordis.yml');
 
 export const TIERS = {
-  flash: { model: 'deepseek-v4-flash', label: 'V4 Flash' },
+  flash: { model: 'deepseek-flash', label: 'V4.1 Flash' },
   pro: { model: 'deepseek-v4-pro', label: 'V4 Pro' },
 };
 

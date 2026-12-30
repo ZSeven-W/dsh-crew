@@ -1,0 +1,13 @@
+<svg width="36" height="36" viewBox="0 0 36 36" fill="none" xmlns="http://www.w3.org/2000/svg">
+  <rect x="3" y="3" width="30" height="30" rx="8" fill="url(#crewBg)" />
+  <circle cx="18" cy="12.5" r="3.2" fill="#FFFFFF" />
+  <circle cx="11.5" cy="22.5" r="2.7" fill="#BFDBFE" />
+  <circle cx="24.5" cy="22.5" r="2.7" fill="#BFDBFE" />
+  <path d="M18 15.7V18.8M18 18.8L13.6 20.9M18 18.8L22.4 20.9" stroke="#FFFFFF" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" />
+  <defs>
+    <linearGradient id="crewBg" x1="3" y1="3" x2="33" y2="33" gradientUnits="userSpaceOnUse">
+      <stop stop-color="#3B82F6" />
+      <stop offset="1" stop-color="#4F46E5" />
+    </linearGradient>
+  </defs>
+</svg>

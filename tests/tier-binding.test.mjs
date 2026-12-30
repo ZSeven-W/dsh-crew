@@ -18,7 +18,7 @@ import {
 } from '../src/tier-binding.mjs';
 
 test('an empty config keeps the shipped DeepSeek routes', () => {
-  assert.deepEqual(resolveTierBinding('flash', {}), { provider: 'deepseek-official', model: 'deepseek-v4-flash' });
+  assert.deepEqual(resolveTierBinding('flash', {}), { provider: 'deepseek-official', model: 'deepseek-flash' });
   assert.deepEqual(resolveTierBinding('pro', {}), { provider: 'deepseek-official', model: 'deepseek-v4-pro' });
   assert.deepEqual(resolveTierBinding('flash'), { ...DEFAULT_TIER_BINDING.flash });
 });

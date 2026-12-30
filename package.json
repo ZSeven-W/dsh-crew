@@ -1,13 +1,26 @@
 {
   "name": "@zseven-w/dsh-crew",
-  "version": "0.1.0-rc.16",
+  "version": "0.1.0-rc.17",
+  "icon": "./icon.svg",
   "type": "module",
   "main": "./src/hub/index.mjs",
-  "description": "DeepSeek Harness plugin: dispatch work to DSH agents from Claude Code / Codex, as native subagents with live progress",
+  "description": "DeepSeek Harness plugin: dispatch work to DSH agents from Claude Code / Codex / Antigravity / Grok with live progress and DeepSeek-V4.1-Flash native vision support",
   "dsh": {
     "bundle": {
       "patch": "./cordis.patch.yml"
     },
+    "capabilities": [
+      "client-injection",
+      "env-read",
+      "foreign-config",
+      "global-hook",
+      "llm-adapter",
+      "mcp-server",
+      "network-egress",
+      "subprocess",
+      "tool-registration",
+      "web-routes"
+    ],
     "client": {
       "inject": [
         "@deepseek-ai/dsh-client-locale",
@@ -42,8 +55,10 @@
     "react-dom": "^18.0.0"
   },
   "dshHostRuntime": {
-    "_comment": "Documentation only - these @deepseek-ai/* packages are provided by the DSH HOST at runtime (worker.cordis.yml composition + host profile), never by this package. They were peerDependencies in <=0.1.0-rc.2, but npm 7+ auto-installs peers (optional ones included when placeable), and the pinned versions ERESOLVE against the host newer transitive tree (issue #3): a plain npm install of @zseven-w/dsh-crew failed. Keep these pins in sync with the DSH version this release is tested against (README badge).",
+    "_comment": "Documentation only - these @deepseek-ai/* packages are provided by the DSH HOST at runtime (worker.cordis.yml composition + host profile), never bundled by this package. Verified against DSH 0.4.0-rc.2 (while keeping worker.cordis.yml standalone keys intact).",
+    "@deepseek-ai/dsh": "0.4.0-rc.2",
     "@deepseek-ai/dsh-agent": "0.1.0-rc.6",
+    "@deepseek-ai/dsh-agent-preset": "0.4.0-rc.2",
     "@deepseek-ai/dsh-agent-presets": "0.1.0-rc.6",
     "@deepseek-ai/dsh-agent-spine-demo": "0.1.0-rc.6",
     "@deepseek-ai/dsh-bash-local": "0.1.0-rc.6",
@@ -59,6 +74,7 @@
     "@deepseek-ai/dsh-sdk-jsonrpc-server": "0.1.0-rc.6",
     "@deepseek-ai/dsh-session": "0.1.0-rc.6",
     "@deepseek-ai/dsh-session-persistence-jsonl": "0.1.0-rc.6",
+    "@deepseek-ai/dsh-session-persistence-sqlite": "0.4.0-rc.2",
     "@deepseek-ai/dsh-subprocess-local": "0.1.0-rc.6",
     "@deepseek-ai/dsh-token-meter": "0.1.0-rc.6",
     "@deepseek-ai/dsh-tool-fs": "0.1.0-rc.6",
@@ -110,6 +126,7 @@
     "agent"
   ],
   "files": [
+    "icon.svg",
     "lib",
     "src",
     "scripts",

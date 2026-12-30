@@ -299,6 +299,7 @@ const S = {
 };
 
 const VISION_MODELS: Record<string, string[]> = {
+  native: ['deepseek-flash'],
   'claude-code': ['haiku', 'sonnet', 'opus'],
   codex: ['default', 'gpt-5.4-mini', 'gpt-5.6'],
   grok: ['default'],
@@ -552,11 +553,12 @@ function WorkersPanel({ ctx }: { ctx: any }) {
   // --- custom providers & user-added models -------------------------------
   const customProviders: any[] = config?.custom_providers ?? [];
   const extraModels: Record<string, string[]> = config?.extra_models ?? {};
-  const RESERVED_IDS = ['claude-code', 'codex', 'grok', 'agy', 'off', 'custom', 'default'];
+  const RESERVED_IDS = ['native', 'deepseek-native', 'host', 'claude-code', 'codex', 'grok', 'agy', 'off', 'custom', 'default'];
   const provType = (p: any): 'api' | 'cli' => p.type ?? ((p.vision_command || p.imagegen_command) ? 'cli' : 'api');
   const canSee = (p: any) => (provType(p) === 'cli' ? !!p.vision_command : !!p.base_url && (p.models?.length ?? 0) > 0);
   const canDraw = (p: any) => (provType(p) === 'cli' ? !!p.imagegen_command : !!p.base_url && !!String(p.imagegen_model ?? '').trim());
   const visionProviderOptions = [
+    { value: 'native', label: zh ? 'DeepSeek-V4.1-Flash（DSH 内置原生视觉）' : 'DeepSeek-V4.1-Flash (DSH built-in vision)' },
     { value: 'claude-code' }, { value: 'codex' }, { value: 'grok' }, { value: 'agy' },
     ...customProviders.filter(canSee).map((p) => ({ value: p.id, label: p.name || p.id })),
     { value: 'off' },

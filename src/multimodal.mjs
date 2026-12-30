@@ -2,11 +2,10 @@
 // borrowing the vision / image-generation abilities of locally installed
 // subscription CLIs (claude -p, codex exec, agy).
 //
-// Vision ladder (WPC11): native DeepSeek VL model deepseek-v4-flash-vision-exp
-// (direct API call, key from DEEPSEEK_API_KEY or ~/.config/dsh-crew/.env — the
-// same source the standalone dispatch uses) is preferred whenever a key is
-// available; every failure degrades to the pre-existing CLI provider chain,
-// which is kept byte-for-byte as the fallback. Image generation is untouched:
+// Vision ladder: host DSH native VL (ctx.llm → deepseek-official/deepseek-flash,
+// zero extra key needed for DeepSeek Account users) → direct DeepSeek API
+// (deepseek-flash via DEEPSEEK_API_KEY or ~/.config/dsh-crew/.env) → existing
+// CLI provider chain, which is kept as fallback. Image generation is untouched:
 // the native model only ever looks at pictures.
 //
 // Tools are plain ToolDefinition-shaped objects (see @deepseek-ai/dsh-tools
@@ -16,7 +15,7 @@
 import { spawn } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import { readFileSync, writeFileSync, mkdirSync, existsSync, statSync } from 'node:fs';
-import { join, isAbsolute, dirname } from 'node:path';
+import { join, isAbsolute, dirname, basename } from 'node:path';
 import { homedir } from 'node:os';
 import { tr, setLang } from './i18n.mjs';
 
@@ -25,14 +24,79 @@ const CACHE_FILE = join(CONFIG_DIR, 'vision-cache.json');
 const CACHE_CAP = 200;
 
 // --- native DeepSeek vision backend ---------------------------------------
-// Wire shape mirrors the DSH llm-deepseek adapter (dsh-v0.1.0-rc.8,
-// packages/llm/llm-deepseek/src/serialize.ts): POST {base}/chat/completions
+// Wire shape mirrors the DSH llm-deepseek adapter: POST {base}/chat/completions
 // with an OpenAI-style image_url content part carrying a base64 data URL.
-const NATIVE_VISION_MODEL = 'deepseek-v4-flash-vision-exp';
+// DSH 0.4.0+ ships DeepSeek-V4.1-Flash as model id "deepseek-flash" with native
+// ["text", "image"] input modalities.
+export const NATIVE_VISION_MODEL = 'deepseek-flash';
 const PUBLIC_DEEPSEEK_BASE = 'https://api.deepseek.com'; // $DEEPSEEK_BASE_URL overrides
 const NATIVE_TIMEOUT_MS = 240_000;
 // Provider ids a config file may name to pin the native path explicitly.
-const NATIVE_VISION_PROVIDER_IDS = new Set(['native', 'deepseek-native']);
+const NATIVE_VISION_PROVIDER_IDS = new Set(['native', 'deepseek-native', 'host']);
+
+/**
+ * Create a zero-config host vision describer backed by DSH's own authenticated
+ * `ctx.llm` + `ctx.attachments` services (prefers `deepseek-official` /
+ * `deepseek-flash` or any image-capable model on `deepseek-official`). Works
+ * for DeepSeek Account OAuth sessions without requiring a separate API key or
+ * external CLI. Returns null when the host has no native image-capable route.
+ */
+export function createHostVisionDescriber(ctx) {
+  return async function describeViaHost(imagePath, question, signal) {
+    const llm = ctx?.llm;
+    const attachments = ctx?.attachments;
+    if (!llm || typeof llm.listModels !== 'function' || typeof llm.stream !== 'function') return null;
+    if (!attachments || typeof attachments.saveImage !== 'function') return null;
+
+    let models;
+    try { models = await llm.listModels('deepseek-official'); } catch { return null; }
+    if (!Array.isArray(models) || models.length === 0) return null;
+    const chosen = models.find((m) => m?.id === NATIVE_VISION_MODEL && Array.isArray(m?.inputModalities) && m.inputModalities.includes('image'))
+      ?? models.find((m) => Array.isArray(m?.inputModalities) && m.inputModalities.includes('image'));
+    if (!chosen?.id) return null;
+
+    const attachment = await attachments.saveImage({
+      data: readFileSync(imagePath),
+      mediaType: extMime(imagePath),
+      name: basename(imagePath),
+    });
+
+    const ctl = new AbortController();
+    const onAbort = () => ctl.abort();
+    if (signal) {
+      if (signal.aborted) ctl.abort();
+      else signal.addEventListener('abort', onAbort, { once: true });
+    }
+    const timer = setTimeout(() => ctl.abort(), NATIVE_TIMEOUT_MS);
+    let out = '';
+    try {
+      for await (const chunk of llm.stream({
+        provider: 'deepseek-official',
+        model: chosen.id,
+        messages: [{
+          role: 'user',
+          content: [
+            { type: 'text', text: `${question}\nReply with the answer only — no preamble.` },
+            { type: 'image', attachment },
+          ],
+        }],
+        maxTokens: 2048,
+        signal: ctl.signal,
+      })) {
+        if (chunk?.type === 'text-delta' && typeof chunk.text === 'string') out += chunk.text;
+        else if (chunk?.type === 'finish' && chunk.reason?.kind === 'error') {
+          throw new Error(chunk.reason?.failure?.message ?? 'host LLM stream failed');
+        }
+      }
+    } finally {
+      clearTimeout(timer);
+      if (signal) signal.removeEventListener('abort', onAbort);
+    }
+    const text = out.trim();
+    if (text === '') throw new Error(`host ${chosen.id} returned an empty answer`);
+    return { text, model: chosen.id };
+  };
+}
 
 /**
  * Light .env loader — a copy of jobs.mjs loadDotEnv (duplicated on purpose so
@@ -516,6 +580,9 @@ const modelListCache = new Map(); // provider -> { at, models }
 /** List selectable models for CLIs that expose a `models` subcommand. */
 export async function listVisionModels(provider, force = false, getConfig = null, lang = null) {
   if (lang) setLang(lang);
+  if (NATIVE_VISION_PROVIDER_IDS.has(provider)) {
+    return [{ value: NATIVE_VISION_MODEL, label: tr('DeepSeek-V4.1-Flash（DSH 内置 / 官方 API）', 'DeepSeek-V4.1-Flash (DSH built-in / API)') }];
+  }
   if (!BUILTIN_VISION.includes(provider)) {
     const entry = getConfig ? findCustomProvider(getConfig(), provider) : null;
     const models = (entry?.models ?? []).map((m) => ({ value: String(m) }));
@@ -590,7 +657,7 @@ async function describeViaCli(provider, model, custom, imagePath, question) {
  *
  * @returns {Promise<{text: string, provider: string, model: string, cached: boolean}>}
  */
-export async function describeFileWithProvenance(getConfig, imagePath, question) {
+export async function describeFileWithProvenance(getConfig, imagePath, question, hostVision = null, signal = undefined) {
   const config = getConfig();
   const configured = config.vision_provider ?? 'claude-code';
   if (configured === 'off') throw new Error('vision bridge is disabled');
@@ -610,9 +677,35 @@ export async function describeFileWithProvenance(getConfig, imagePath, question)
 
   let nativeIssue = null;
   if (useNativeLadder) {
+    // 1. Prefer the live DSH host's own authenticated DeepSeek-V4.1-Flash
+    // route when available (works with DeepSeek Account OAuth without a
+    // separate DEEPSEEK_API_KEY in ~/.config/dsh-crew/.env).
+    if (typeof hostVision === 'function') {
+      const hostKey = visionCacheKey({ backend: 'host-native', provider: 'deepseek-official', model: NATIVE_VISION_MODEL, imagePath, stat, question });
+      if (cache[hostKey]) {
+        return { text: cache[hostKey], provider: `host · ${NATIVE_VISION_MODEL} (cached)`, model: NATIVE_VISION_MODEL, cached: true };
+      }
+      try {
+        const started = Date.now();
+        const res = await hostVision(imagePath, question, signal);
+        if (res && typeof res.text === 'string' && res.text.trim() !== '') {
+          const text = res.text.trim();
+          const usedModel = res.model || NATIVE_VISION_MODEL;
+          cache[hostKey] = text;
+          writeCache(cache);
+          console.warn(`dsh-crew: vision answered by host ${usedModel} in ${Date.now() - started}ms`);
+          return { text, provider: `host · ${usedModel}`, model: usedModel, cached: false };
+        }
+      } catch (err) {
+        nativeIssue = { skipped: false, reason: `host: ${String(err?.message ?? err)}` };
+        console.warn(`dsh-crew: host native vision failed, trying direct API/CLI: ${nativeIssue.reason}`);
+      }
+    }
+
+    // 2. Direct DeepSeek API fallback (for standalone or hosts without native VL).
     const apiKey = deepseekApiKey();
     if (!apiKey) {
-      nativeIssue = { skipped: true, reason: tr(
+      nativeIssue ??= { skipped: true, reason: tr(
         '缺少 DEEPSEEK_API_KEY（环境变量或 ~/.config/dsh-crew/.env）',
         'no DEEPSEEK_API_KEY (env or ~/.config/dsh-crew/.env)') };
     } else {
@@ -659,11 +752,12 @@ export async function describeFile(getConfig, imagePath, question) {
 
 /**
  * @param getConfig () => global config (vision_provider, vision_model, imagegen_provider)
+ * @param hostVision optional host-backed vision describer (ctx.llm → deepseek-flash)
  */
-export function createMultimodalTools(getConfig) {
+export function createMultimodalTools(getConfig, hostVision = null) {
   const describeImage = {
     name: 'describe_image',
-    description: 'See an image through a vision-capable model (Claude / GPT / Grok / Gemini / custom CLI) and get an answer about it. Use whenever you need to understand an image file: screenshots, design renders, photos, diagrams. Ask a specific question for the most useful answer. Results are cached per image+question.',
+    description: 'See an image through a vision-capable model (DSH built-in DeepSeek-V4.1-Flash / Claude / GPT / Grok / Gemini / custom CLI) and get an answer about it. Use whenever you need to understand an image file: screenshots, design renders, photos, diagrams. Ask a specific question for the most useful answer. Results are cached per image+question.',
     parameters: {
       type: 'object',
       properties: {
@@ -677,7 +771,7 @@ export function createMultimodalTools(getConfig) {
       schema: RESULT_SCHEMA,
       render: (_args, value) => [{ type: 'text', text: value.text }],
     },
-    async execute(args) {
+    async execute(args, exec) {
       const config = getConfig();
       const provider = config.vision_provider ?? 'claude-code';
       if (provider === 'off') throw new Error(tr('视觉桥已关闭（设置 → DSH Crew → 视觉 provider）', 'the vision bridge is disabled (Settings → DSH Crew → Vision provider)'));
@@ -686,7 +780,7 @@ export function createMultimodalTools(getConfig) {
       const question = typeof args.question === 'string' && args.question !== ''
         ? args.question
         : 'Describe this image in detail: layout, text content, notable elements.';
-      const answer = await describeFileWithProvenance(getConfig, imagePath, question);
+      const answer = await describeFileWithProvenance(getConfig, imagePath, question, hostVision, exec?.signal);
       // Same convention as generate_image: the provider (and any native→CLI
       // degradation reason) rides the text, plus a dedicated provider field.
       const text = answer.provider ? `${answer.text}\n(provider: ${answer.provider})` : answer.text;

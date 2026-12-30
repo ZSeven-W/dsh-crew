@@ -51,9 +51,20 @@ function stripImages(content) {
   return out.length > 0 ? out : [{ type: 'text', text: tr('[图片已由视觉桥转写，详见随后的描述]', '[image transcribed by the vision bridge — see the description that follows]') }];
 }
 
-export function installVisionRoute(ctx, getConfig) {
+export function installVisionRoute(ctx, getConfig, hostVision = null) {
   const llm = ctx.llm;
   const disposers = [];
+
+  async function modelSupportsNativeImage(provider, model, signal) {
+    if (!provider || !model || typeof llm?.resolveModelInfo !== 'function') return false;
+    const effectiveProvider = provider === VISION_PROVIDER ? DELEGATE : provider;
+    try {
+      const info = await llm.resolveModelInfo(effectiveProvider, model, signal);
+      return Array.isArray(info?.inputModalities) && info.inputModalities.includes('image');
+    } catch {
+      return false;
+    }
+  }
 
   const adapter = {
     providerInfo: (p) => ({ id: p, name: tr('DeepSeek (视觉)', 'DeepSeek (Vision)') }),
@@ -66,26 +77,41 @@ export function installVisionRoute(ctx, getConfig) {
       const base = await llm.resolveModelInfo(DELEGATE, model, signal);
       return { ...base, provider: p, name: `${base.name} ◉`, inputModalities: ['text', 'image'] };
     },
+    async prepareCall(p, model, signal) {
+      return {
+        model: await this.resolveModel(p, model, signal),
+        stream: (options) => this.stream(options),
+      };
+    },
     async *stream(options) {
-      // Safety net: any image block that survived pre-step would make the
-      // DeepSeek serializer throw — strip defensively.
-      // NOTE: routing reads top-level options.provider (adapterStream uses
-      // this.registration(options.provider)); rewriting anything else
-      // self-recurses into this adapter.
-      const messages = options.messages?.map((m) => ({ ...m, content: stripImages(m.content) })) ?? options.messages;
+      // Models that already declare native image input (e.g. DSH 0.4
+      // DeepSeek-V4.1-Flash) receive the real image blocks untouched; only
+      // text-only models (e.g. DeepSeek-V4-Pro) need defensive stripping so
+      // the DeepSeek serializer does not throw.
+      const nativeVision = await modelSupportsNativeImage(DELEGATE, options?.model, options?.signal);
+      const messages = nativeVision
+        ? options.messages
+        : (options.messages?.map((m) => ({ ...m, content: stripImages(m.content) })) ?? options.messages);
       yield* llm.stream({ ...options, provider: DELEGATE, ...(messages === undefined ? {} : { messages }) });
     },
   };
   const handle = llm.registerAdapter([VISION_PROVIDER], adapter);
   disposers.push(() => handle());
 
-  // Transcribe pending images before the step enters history. Applies to every
-  // agent in this host: on a DS-only deployment any surviving image block is a
-  // hard error downstream, so rewriting is strictly better than crashing.
+  // Transcribe pending images before the step enters history — ONLY when the
+  // active model lacks native image input (e.g. DeepSeek-V4-Pro via
+  // deepseek-vision). Models with native vision (DeepSeek-V4.1-Flash, Claude,
+  // GPT, Gemini) pass through untouched without extra latency or clutter.
   disposers.push(ctx.on('agent/pre-step', async (payload, next) => {
     const decision = await next();
     if (decision.kind !== 'enter') return decision;
     if (getConfig().vision_provider === 'off') return decision;
+    const hasImages = decision.messages.some((m) => Array.isArray(m.content) && m.content.some((b) => b?.type === 'image'));
+    if (!hasImages) return decision;
+    const selection = payload?.modelSelection ?? payload?.agent?.model?.current ?? null;
+    if (selection && await modelSupportsNativeImage(selection.provider, selection.model, payload?.signal)) {
+      return decision;
+    }
     let changed = false;
     const rewritten = [];
     for (const message of decision.messages) {
@@ -111,7 +137,9 @@ export function installVisionRoute(ctx, getConfig) {
           const name = block.attachment?.name ?? `${sha}.${ext}`;
           const { text: desc, provider } = await describeFileWithProvenance(getConfig, path, tr(
             '详细描述这张图片：整体内容、布局结构、可见文字（逐字）、颜色与显著元素。',
-            'Describe this image in detail: overall content, layout, any visible text (verbatim), colours and notable elements.'));
+            'Describe this image in detail: overall content, layout, any visible text (verbatim), colours and notable elements.'),
+            hostVision,
+            payload?.signal);
           ctx.logger?.info?.(`dsh-crew: vision transcript for ${path} via ${provider}`);
           content.push({
             type: 'text',
@@ -134,6 +162,6 @@ export function installVisionRoute(ctx, getConfig) {
     return changed ? { kind: 'enter', messages: rewritten } : decision;
   }));
 
-  ctx.logger?.info?.('dsh-crew: vision route registered (provider "deepseek-vision" + pre-step transcription)');
+  ctx.logger?.info?.('dsh-crew: vision route registered (provider "deepseek-vision" + native-aware pre-step transcription)');
   return () => { for (const d of disposers.reverse()) { try { d(); } catch {} } };
 }
