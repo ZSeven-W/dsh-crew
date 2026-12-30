@@ -149,7 +149,6 @@ export class WorkerRegistry {
       result: null, error: null, stopReason: null, handle: null, waiters: [],
       texts: [],
     };
-    this.jobs.set(id, job);
 
     const selection = { provider: resolvedProvider, model: resolvedModel, reasoningEffort: effort };
     const presets = this.ctx.get('agentPresets');
@@ -158,6 +157,9 @@ export class WorkerRegistry {
     const presetId = presets === undefined
       ? undefined
       : (await presets.resolve(!wanted || wanted === 'default' ? undefined : wanted)).id;
+
+    // A rejected preset lookup never reaches the job's completion handler.
+    this.jobs.set(id, job);
 
     const onEvent = (session, event) => {
       switch (event.type) {

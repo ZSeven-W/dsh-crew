@@ -19,3 +19,15 @@ test('the hub preserves needs_input after disposal and exposes the unresolved qu
   assert.equal(registry.view(job, true).questions[0].id, 'q');
   assert.equal(JSON.parse(job.result).needs_input, true);
 });
+
+test('a failed preset lookup leaves no running job in the next status update', async () => {
+  const presets = { async resolve() { throw new Error('missing preset'); } };
+  const ctx = { get(name) { if (name === 'agentPresets') return presets; } };
+  let snapshot;
+  const registry = new WorkerRegistry(ctx, { publish(rows) { snapshot = rows; } });
+
+  await assert.rejects(registry.spawn({ task: 'fixture only', cwd: process.cwd(), preset: 'missing' }), /missing preset/);
+  // A later update from any worker publishes the whole registry.
+  registry.publish();
+  assert.equal(snapshot.length, 0);
+});
